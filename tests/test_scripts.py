@@ -43,6 +43,30 @@ def test_ambiguous_book_not_fixed(tmp_path):
     assert "add by hand" in r.stdout
 
 
+
+def test_fix_finds_chapter_of_one_book(tmp_path):
+    v = vault(tmp_path)
+    (v / "raw/split").mkdir(parents=True)
+    (v / "raw/split/01-intro.md").write_text("# Intro\n\n## p1\n\n## p2\n", encoding="utf-8")
+    (v / "raw/split/02-method.md").write_text("# Method\n\n## p3\n", encoding="utf-8")
+    (v / "raw/split/03-results.md").write_text("# Results\n\n## p4\n", encoding="utf-8")
+    note(v / "n/A.md", 'type: concept\nstatus: draft\nsources:\n  - "[[raw/split/01-intro#p1]]"\n'
+         '  - "[[raw/split/02-method#p3]]"\nupdated: 2026-01-01', "Text " * 210 + "a (p. 2), b (p. 4).")
+    r = run("check_notes.py", v, "--fix")
+    assert r.returncode == 0, r.stdout
+    t = (v / "n/A.md").read_text()
+    assert "[[raw/split/01-intro#p2]]" in t
+    assert "[[raw/split/03-results#p4]]" in t  # chapter not yet in sources
+
+
+def test_pointer_note_without_sources_not_page_checked(tmp_path):
+    v = vault(tmp_path)
+    note(v / "n/Log.md", "type: meta\nstatus: draft\nsources: []\nupdated: 2026-01-01", "Text " * 210 + "see (p. 11).")
+    note(v / "n/C.md", "type: concept\nstatus: draft\nsources: []\nupdated: 2026-01-01", "Text " * 210 + "claim (p. 11).")
+    r = run("check_notes.py", v)
+    assert "n/Log.md: pages cited" not in r.stdout
+    assert "n/C.md: pages cited in text but not in sources: [11] (no raw file in sources" in r.stdout
+
 def test_see_also_symmetry_and_punctuation(tmp_path):
     v = vault(tmp_path)
     note(v / "n/A.md", "type: concept\nstatus: draft\nsources: []\nupdated: 2026-01-01\nsee_also: [B]")

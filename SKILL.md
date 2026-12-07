@@ -83,7 +83,10 @@ extracted" or "not compiled yet: outside this run".
 
 ### 6. Check
 - `uv run scripts/check_notes.py <vault> --only <section>` plus the project's own checker.
-  `--fix` adds a page cited in the text to `sources:` only when the note has one raw source.
+  `--fix` adds a page cited in the text to `sources:` when all raw sources of the note are one
+  book (`raw/<slug>/`, chapter files included) and one file of it has the page heading; with
+  several books it lists where the page exists, pick the book by the claim. `--pointer-types`
+  (default `hub,meta`) exempts notes with no raw source that cite pages only as pointers.
 - Grep note titles and aliases for duplicates across the section.
 - Every chapter of the hub has a note or a reason.
 

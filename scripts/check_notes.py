@@ -8,9 +8,13 @@ Checks (errors unless marked):
   frontmatter   required keys present (--required, default type,status,sources,updated)
   links         [[target]] and [[target#anchor]] resolve (by path or unique file name); heading anchors exist
   pages         every page cited in the text, "(p. 12)", "(pp. 12-14)", "(с. 12)", "(стр. 12)", has an
-                anchor of that page among the note's `sources:`; --fix adds the missing anchor when the
-                note's sources name exactly one raw file and that file has the page heading
-                (several books in sources: the book is ambiguous, fix by hand)
+                anchor of that page among the note's `sources:`; --fix adds the missing anchor when all
+                raw files in sources belong to one book and exactly one file of that book has the page
+                heading. A book is a folder raw/<slug>/ (a book split into chapter files counts once,
+                chapters not yet in sources are searched too) or a single file directly under raw/.
+                Several books in sources: the book is ambiguous, fix by hand (candidates are listed).
+                Notes of --pointer-types with no raw file in sources (indexes, logs, reports that
+                mention pages as pointers) are not checked.
   see_also      symmetric: A lists B in see_also, then B lists A
   punctuation   en/em dash, middle dot, "]].," or "]].." left by automatic link appending
   size          words in the body outside --words (default 200-500), skipped for --hub-types (warning)
@@ -18,7 +22,7 @@ Checks (errors unless marked):
 Usage:
   uv run scripts/check_notes.py <vault> [--only DIR ...] [--skip raw/ --skip templates/] [--fix]
          [--required type,status,sources,updated] [--words 200-500] [--hub-types hub,meta]
-         [--page-prefix p]
+         [--page-prefix p] [--pointer-types hub,meta]
   --only limits the notes checked (links are still resolved against the whole vault).
 Exit 1 when errors remain.
 """
@@ -89,6 +93,7 @@ def main() -> int:
     ap.add_argument("--words", default="200-500")
     ap.add_argument("--hub-types", default="hub,meta")
     ap.add_argument("--page-prefix", default="p")
+    ap.add_argument("--pointer-types", default="hub,meta")
     ap.add_argument("--fix", action="store_true")
     args = ap.parse_args()
 
@@ -98,6 +103,7 @@ def main() -> int:
     lo, hi = map(int, args.words.split("-"))
     hub_types = set(args.hub_types.split(","))
     pre = args.page_prefix
+    pointer_types = set(args.pointer_types.split(","))
 
     notes = {p.relative_to(vault).as_posix(): p for p in vault.rglob("*.md") if ".obsidian" not in p.parts}
     by_stem: dict[str, list[str]] = {}
@@ -109,6 +115,15 @@ def main() -> int:
         if rel not in cache:
             cache[rel] = notes[rel].read_text(encoding="utf-8")
         return cache[rel]
+
+    def book_of(raw: str) -> str:
+        parts = raw.removesuffix(".md").split("/")
+        i = parts.index("raw")
+        return "/".join(parts[:i + 2])
+
+    def page_files(book: str, page: int) -> list[str]:
+        files = [r for r in notes if r.removesuffix(".md") == book or r.startswith(book + "/")]
+        return sorted(r.removesuffix(".md") for r in files if f"{pre}{page}" in headings(text(r)))
 
     def resolve(target: str) -> str | None:
         cand = target if target.endswith(".md") else target + ".md"
@@ -163,23 +178,31 @@ def main() -> int:
                 if not any(f"{pre}{x}" in all_anchors for x in range(a, b + 1)):
                     missing.append(a)
         missing = sorted(set(missing))
+        raws = [s for s in src_anchors if s.startswith("raw/") or "/raw/" in s]
+        if missing and not raws and keys.get("type", "").strip() in pointer_types:
+            missing = []
         if missing:
-            raws = [s for s in src_anchors if s.startswith("raw/") or "/raw/" in s]
-            target = raws[0] if len(raws) == 1 else None
-            hit = resolve(target) if target else None
-            fixable = [x for x in missing if hit and f"{pre}{x}" in headings(text(hit))]
+            books = sorted({book_of(r) for r in raws})
+            found = {x: page_files(books[0], x) for x in missing} if len(books) == 1 else {}
+            fixable = {x: f[0] for x, f in found.items() if len(f) == 1}
             inline = keys.get("sources", "").strip().startswith("[") and keys.get("sources", "").strip() != "[]"
             if inline:
-                fixable = []  # inline list: appending block items would break YAML
+                fixable = {}  # inline list: appending block items would break YAML
             if args.fix and fixable and fm is not None:
-                add = "".join(f'\n  - "[[{target}#{pre}{x}]]"' for x in fixable)
+                add = "".join(f'\n  - "[[{f}#{pre}{x}]]"' for x, f in fixable.items())
                 new_fm = re.sub(r"^(sources:[^\n]*(?:\n[ \t]+-[^\n]*)*)", lambda m: m.group(1).replace("sources: []", "sources:") + add, fm, count=1, flags=re.M)
                 cache[rel] = t = t.replace(fm, new_fm, 1)
                 notes[rel].write_text(t, encoding="utf-8")
                 fixed.append(f"{rel}: added {[f'{pre}{x}' for x in fixable]} to sources")
                 missing = [x for x in missing if x not in fixable]
             if missing:
-                why = "" if target else f" (sources name {len(raws)} raw files: add by hand)"
+                if not books:
+                    why = " (no raw file in sources: add by hand)"
+                elif len(books) > 1:
+                    hints = {x: [b.split("/")[-1] for b in books if page_files(b, x)] for x in missing}
+                    why = f" ({len(books)} books in sources, add by hand; page found in {hints})"
+                else:
+                    why = "".join(f" (p{x} in {len(found[x])} files of the book)" for x in missing if len(found.get(x, [])) > 1)
                 errors.append(f"{rel}: pages cited in text but not in sources: {missing}{why}")
 
         see_also[Path(rel).stem] = {link_name(i) for i in fm_list(keys.get("see_also", ""))}
